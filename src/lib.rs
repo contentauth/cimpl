@@ -218,6 +218,9 @@
 //! [`AI_WORKFLOW.md`]: https://github.com/contentauth/cimpl/blob/main/AI_WORKFLOW.md
 //! [`PHILOSOPHY.md`]: https://github.com/contentauth/cimpl/blob/main/PHILOSOPHY.md
 
+// Every unsafe operation inside `unsafe fn` needs an `unsafe` block and `SAFETY:` line.
+#![deny(unsafe_op_in_unsafe_fn)]
+
 // Declare foundational modules first
 pub mod error;
 pub mod maybe_send_sync;
