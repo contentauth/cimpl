@@ -233,14 +233,22 @@ impl Error {
 
     /// Peeks at the last error message without clearing it
     ///
-    /// Returns None if no error is set. This does not clear the error.
+    /// Returns None if no error is set, or if this thread's error slot has
+    /// already been destroyed. This does not clear the error.
     pub fn last_message() -> Option<String> {
-        LAST_ERROR.with(|prev| prev.borrow().as_ref().map(|e| e.message.clone()))
+        LAST_ERROR
+            .try_with(|prev| prev.borrow().as_ref().map(|e| e.message.clone()))
+            .ok()
+            .flatten()
     }
 
     /// Sets this error as the last error
+    ///
+    /// When this runs in a thread-local destructor after this thread's error
+    /// slot has been destroyed, the error is dropped unrecorded.
+    /// The caller's return value still reports the failure.
     pub fn set_last(self) {
-        LAST_ERROR.with(|prev| *prev.borrow_mut() = Some(self));
+        let _ = LAST_ERROR.try_with(|prev| *prev.borrow_mut() = Some(self));
     }
 
     /// Takes the last error and clears it
@@ -248,7 +256,10 @@ impl Error {
     /// This is rarely needed - errors naturally get overwritten by new errors.
     /// Provided for completeness and testing.
     pub fn take_last() -> Option<Error> {
-        LAST_ERROR.with(|prev| prev.borrow_mut().take())
+        LAST_ERROR
+            .try_with(|prev| prev.borrow_mut().take())
+            .ok()
+            .flatten()
     }
 }
 
@@ -262,6 +273,8 @@ impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
     #[test]
@@ -488,5 +501,41 @@ mod tests {
 
         assert_eq!(err.variant(), Some("IoError"));
         assert_eq!(err.details(), Some("file not found: /path/to/file"));
+    }
+
+    // A failing call from a thread-local destructor that runs after LAST_ERROR
+    // is destroyed returns its error value and does not abort the process.
+    #[test]
+    #[cfg(not(target_os = "wasi"))]
+    fn test_error_after_thread_unload() {
+        // This test forces an order, to reproduce an error during unload.
+
+        static PASSED: AtomicBool = AtomicBool::new(false);
+
+        struct DropsAfterLastErrorSlotUse;
+        impl Drop for DropsAfterLastErrorSlotUse {
+            fn drop(&mut self) {
+                // Fails if this drop ran before LAST_ERROR was destroyed.
+                let passed = LAST_ERROR.try_with(|_| ()).is_err()
+                    && crate::cimpl_free(0x1235 as *mut _) == -1
+                    && Error::last_message().is_none()
+                    && Error::take_last().is_none();
+                PASSED.store(passed, Ordering::Relaxed);
+            }
+        }
+        thread_local! {
+            static DROPS_AFTER_ERROR_SLOT_USE: DropsAfterLastErrorSlotUse = const { DropsAfterLastErrorSlotUse };
+        }
+
+        std::thread::spawn(|| {
+            // Thread-local destructors run in reverse registration order,
+            // so registering DROPS_AFTER_ERROR_SLOT_USE first makes it drop after LAST_ERROR.
+            DROPS_AFTER_ERROR_SLOT_USE.with(|_| ());
+            Error::other("first").set_last();
+        })
+        .join()
+        .unwrap();
+
+        assert!(PASSED.load(Ordering::Relaxed));
     }
 }
