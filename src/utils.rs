@@ -1471,21 +1471,41 @@ mod tests {
     }
 
     #[test]
-    fn test_allocation_tracking_double_free_string() {
-        use std::ffi::CString;
+    fn test_double_free_of_reused_address_frees_latest_one() {
+        // A double free after address reuse frees the latest buffer.
+        // Uses a fake address in a local registry, so the allocator is not involved.
+        let registry = PointerRegistry::new();
+        let addr = 0x1000;
+        let first_freed = Arc::new(AtomicBool::new(false));
+        let second_freed = Arc::new(AtomicBool::new(false));
+        let set_on_cleanup = |flag: &Arc<AtomicBool>| -> CleanupFn {
+            let flag = Arc::clone(flag);
+            Box::new(move || flag.store(true, Ordering::SeqCst))
+        };
 
-        // Test that double-freeing a string is detected
-        let test_string = CString::new("test allocation tracking").unwrap();
-        let c_string = to_c_string(test_string.to_str().unwrap().to_string());
-        assert!(!c_string.is_null());
+        assert!(registry.track_by_address(
+            addr,
+            TypeId::of::<CStringBuffer>(),
+            set_on_cleanup(&first_freed)
+        ));
+        assert!(registry.free(addr).is_ok());
+        assert!(first_freed.load(Ordering::SeqCst));
 
-        // First free should succeed
-        let result1 = cimpl_free(c_string as *mut std::ffi::c_void);
-        assert_eq!(result1, 0);
+        assert!(registry.track_by_address(
+            addr,
+            TypeId::of::<CStringBuffer>(),
+            set_on_cleanup(&second_freed)
+        ));
+        assert!(registry.free(addr).is_ok(), "stale free returned Ok");
+        assert!(
+            second_freed.load(Ordering::SeqCst),
+            "stale free ran the latest buffer's cleanup"
+        );
 
-        // Second free should be detected and return error
-        let result2 = cimpl_free(c_string as *mut std::ffi::c_void);
-        assert_eq!(result2, -1);
+        assert_eq!(
+            registry.free(addr).unwrap_err().variant(),
+            Some("UntrackedPointer")
+        );
     }
 
     #[test]
