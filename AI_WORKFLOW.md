@@ -108,6 +108,22 @@ value. Callers must release cimpl-tracked objects, strings, and byte arrays
 through the allocating library's free function, not C `free()` or an untracked
 Rust deallocator. The `cimpl_free!` macro does not export a C ABI symbol either.
 
+A free function for one handle type calls `cimpl::free_as`, which frees the
+handle only if it is tracked as that type:
+
+```rust
+#[no_mangle]
+pub extern "C" fn vc_converter_free(ptr: *mut ValueConverter) -> i32 {
+    ok_or_return_int!(cimpl::free_as(ptr));
+    0
+}
+```
+
+A handle of another type stays tracked and the call returns
+`WrongPointerType`. `free_as` returns a `Result` and sets no last error, so
+`ok_or_return_int!` sets it. Strings, byte arrays and string arrays have no
+public type to name: release them through the `cimpl_free` wrapper.
+
 For byte returns, `to_c_bytes` transfers even-addressed `Vec<u8>` allocations
 without copying or shrinking. The registry retains the original pointer,
 length, and capacity for release. Its cleanup closure reconstructs the vector
@@ -246,6 +262,7 @@ let bytes = bytes_or_return_null!(data, len, "data");
 - `box_tracked!(value)` - Heap allocate and return tracked pointer
 - `arc_tracked!(value)` - Arc allocate and return tracked pointer
 - `cimpl_free!(ptr)` - Macro wrapper for cimpl::cimpl_free(ptr)
+- `free_as::<T>(ptr)` - Free a handle only if it is tracked as `T` (returns Result)
 
 ## Decision Tree for Common Patterns
 

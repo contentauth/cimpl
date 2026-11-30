@@ -161,6 +161,11 @@ pub extern "C" fn vc_free(ptr: *mut c_void) -> i32 {
 }
 ```
 
+A library can also export a free function for one handle type with
+`cimpl::free_as::<T>()`. It frees the handle only if it is tracked as `T`; a
+handle of another type stays tracked and the call returns `WrongPointerType`.
+Strings and byte arrays are still released through the `cimpl_free()` wrapper.
+
 ### 4. String-Based Errors
 
 Provide descriptive error messages in a parseable format:
