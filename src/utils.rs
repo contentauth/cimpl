@@ -801,7 +801,7 @@ impl PointerRegistry {
     }
 
     /// Free an entry, run cleanup.
-    /// `c2pa_free` eventually lands here.
+    /// `cimpl_free` calls this.
     pub fn free(&self, key: usize) -> Result<(), Error> {
         self.check_same_process()?;
         if key == 0 {
@@ -1077,7 +1077,10 @@ pub fn untrack_owned<T: 'static>(ptr: *mut T) -> Result<T, Error> {
 /// - `-1` on error (pointer not tracked, double-free, or invalid pointer)
 ///
 /// When an error occurs, the error is set via [`crate::Error::set_last`] and can be
-/// retrieved using the C2PA error handling functions.
+/// retrieved with [`crate::Error::last_message`], which a library exports as its
+/// `*_last_error()` function.
+/// A call from a thread-local destructor that runs after the thread's error slot is
+/// destroyed still returns `-1`, and no error is recorded.
 ///
 /// # Test Mode Error Reporting
 ///
@@ -1108,7 +1111,7 @@ pub fn untrack_owned<T: 'static>(ptr: *mut T) -> Result<T, Error> {
 ///
 /// // Always check return values in production code
 /// if (cimpl_free(value) != 0) {
-///     // Handle error - check C2PA error functions
+///     // Handle error - check the library's *_last_error() function
 /// }
 /// if (cimpl_free(str) != 0) {
 ///     // Handle error
