@@ -231,8 +231,8 @@ pub mod macros;
 // Convenience alias to avoid name conflicts.
 pub use error::{Error as CimplError, Error, Result};
 pub use utils::{
-    checkout_exclusive, checkout_shared, cimpl_free, ensure_trackable, is_safe_buffer_size,
-    safe_slice_from_raw_parts, to_c_bytes, to_c_string, track_arc, track_arc_mutex, track_box,
-    track_string_array, untrack_owned, untrack_owned_pair, ExclusiveCheckout, SharedCheckout,
-    TypedExclusive, TypedShared,
+    checkout_exclusive, checkout_shared, cimpl_free, ensure_trackable, free_as,
+    is_safe_buffer_size, safe_slice_from_raw_parts, to_c_bytes, to_c_string, track_arc,
+    track_arc_mutex, track_box, track_string_array, untrack_owned, untrack_owned_pair,
+    ExclusiveCheckout, SharedCheckout, TypedExclusive, TypedShared,
 };

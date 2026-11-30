@@ -20,7 +20,7 @@
 
 use std::{
     any::TypeId,
-    collections::HashMap,
+    collections::{hash_map::Entry, HashMap},
     marker::PhantomData,
     ops::{Deref, DerefMut},
     os::raw::c_uchar,
@@ -821,6 +821,26 @@ impl PointerRegistry {
         Ok(())
     }
 
+    /// Free the entry at `key` if it is tracked as `expected_type`.
+    fn free_typed(&self, key: usize, expected_type: TypeId) -> Result<(), Error> {
+        self.check_same_process()?;
+        if key == 0 {
+            return Ok(());
+        }
+
+        let entry = {
+            let mut tracked = self.tracked.lock().unwrap_or_else(|e| e.into_inner());
+            match tracked.entry(key) {
+                Entry::Occupied(entry) if entry.get().type_id == expected_type => entry.remove(),
+                Entry::Occupied(_) => return Err(Error::wrong_pointer_type(key as u64)),
+                Entry::Vacant(_) => return Err(Error::untracked_pointer(key as u64)),
+            }
+        };
+
+        drop(entry);
+        Ok(())
+    }
+
     /// Free the entry at `key`, but only if it is still the entry the
     /// caller last saw.
     ///
@@ -1137,6 +1157,21 @@ pub fn cimpl_free(ptr: *mut std::ffi::c_void) -> i32 {
             -1
         }
     }
+}
+
+/// Free a handle only if it is tracked as a `T`.
+///
+/// A checked-out value drops with its last guard, as with [`cimpl_free`].
+/// The last error is left unchanged.
+/// Buffers from `to_c_string`, `to_c_bytes` and `track_string_array` need `cimpl_free`.
+///
+/// # Returns
+/// * `Ok(())` for NULL or a freed `T` handle
+/// * `Err(Error)` with variant `WrongPointerType` for another type, which stays
+///   tracked, `UntrackedPointer` for an unknown handle, or `ForeignProcess`
+///   for a call in a forked child
+pub fn free_as<T: 'static>(ptr: *mut T) -> Result<(), Error> {
+    get_registry().free_typed(ptr as usize, TypeId::of::<T>())
 }
 
 // ============================================================================
@@ -1643,6 +1678,23 @@ mod tests {
         // Clean up manually since we took ownership (via the real pointer
         // untrack returned, not the opaque handle id)
         unsafe { drop(Box::from_raw(real_ptr)) };
+    }
+
+    #[test]
+    fn test_typed_free() {
+        assert!(free_as::<i32>(std::ptr::null_mut()).is_ok());
+
+        let ptr: *mut i32 = crate::box_tracked!(42i32);
+        let error = free_as::<u64>(ptr.cast()).expect_err("handle is an i32");
+        assert_eq!(error.variant(), Some("WrongPointerType"));
+
+        let guard = checkout_shared::<i32>(ptr).expect("handle still live");
+        assert!(free_as::<i32>(ptr).is_ok());
+        assert_eq!(*guard, 42);
+        drop(guard);
+
+        let error = free_as::<i32>(ptr).expect_err("handle already freed");
+        assert_eq!(error.variant(), Some("UntrackedPointer"));
     }
 
     #[test]
