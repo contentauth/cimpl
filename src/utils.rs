@@ -1190,7 +1190,9 @@ pub unsafe fn safe_slice_from_raw_parts(
         return Err(Error::invalid_buffer_size(len, param_name));
     }
 
-    Ok(std::slice::from_raw_parts(ptr, len))
+    // SAFETY: `ptr` is non-null and `ptr + len` does not overflow.
+    // The caller must guarantee the rest of the `# Safety` contract.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
 /// C-visible buffers are aligned.
@@ -1218,34 +1220,35 @@ pub fn track_string_array(
         return std::ptr::null();
     }
     let len = ptrs.len();
+
+    let members: Vec<(usize, Weak<EntryInner>)> = ptrs
+        .iter()
+        .map(|s| {
+            let key = s.expose_provenance();
+            let weak = get_registry()
+                .tracked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .map(Arc::downgrade)
+                .unwrap_or_default();
+            (key, weak)
+        })
+        .collect();
+
     let raw = Box::into_raw(ptrs.into_boxed_slice()) as *mut *mut std::os::raw::c_char;
     let addr = raw.expose_provenance();
 
-    let rebuild = move || unsafe {
-        Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+    // Captures only `usize` values, so the closure is `Copy`:
+    // `cleanup` takes a copy and the refusal path calls the original.
+    let reclaim_box = move || {
+        let slice = std::ptr::slice_from_raw_parts_mut(
             std::ptr::with_exposed_provenance_mut::<*mut std::os::raw::c_char>(addr),
             len,
-        ))
-    };
-
-    let members: Vec<(usize, Weak<EntryInner>)> = {
-        let strings = rebuild();
-        let recorded = strings
-            .iter()
-            .map(|s| {
-                let key = s.expose_provenance();
-                let weak = get_registry()
-                    .tracked
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&key)
-                    .map(Arc::downgrade)
-                    .unwrap_or_default();
-                (key, weak)
-            })
-            .collect();
-        std::mem::forget(strings);
-        recorded
+        );
+        // SAFETY: `slice` is the `Box<[_]>` leaked by `Box::into_raw` in this function,
+        // with its original length, reclaimed once by `cleanup`.
+        unsafe { Box::from_raw(slice) }
     };
 
     fn free_members(members: &[(usize, Weak<EntryInner>)]) {
@@ -1258,7 +1261,7 @@ pub fn track_string_array(
 
     let cleanup_members = members.clone();
     let cleanup = move || {
-        let strings = rebuild();
+        let strings = reclaim_box();
         free_members(&cleanup_members);
         drop(strings);
         // Dropping the box deallocates the array.
@@ -1267,12 +1270,7 @@ pub fn track_string_array(
     if !get_registry().track_by_address(addr, TypeId::of::<StringArray>(), Box::new(cleanup)) {
         // A caller should see nothing to reclaim.
         free_members(&members);
-        drop(unsafe {
-            Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                std::ptr::with_exposed_provenance_mut::<*mut std::os::raw::c_char>(addr),
-                len,
-            ))
-        });
+        drop(reclaim_box());
         return std::ptr::null();
     }
     raw as *const *const std::os::raw::c_char
@@ -1288,10 +1286,13 @@ fn alloc_even_buffer(bytes: &[u8], nul_terminated: bool) -> *mut u8 {
     let Ok(layout) = std::alloc::Layout::from_size_align(total, C_BUFFER_ALIGN) else {
         return std::ptr::null_mut();
     };
+    // SAFETY: `layout` has a non-zero size.
     let ptr = unsafe { std::alloc::alloc(layout) };
     if ptr.is_null() {
         return ptr;
     }
+    // SAFETY: `ptr` is a fresh allocation of `total` bytes, so it does not overlap `bytes`, and
+    // and `bytes.len()` bytes + the optional NUL at offset `bytes.len()` all lie within `total`.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
         if nul_terminated {
@@ -1310,7 +1311,8 @@ fn alloc_even_buffer(bytes: &[u8], nul_terminated: bool) -> *mut u8 {
 unsafe fn dealloc_even_buffer(addr: usize, total: usize) {
     let layout = std::alloc::Layout::from_size_align(total, C_BUFFER_ALIGN)
         .expect("the layout was valid when the buffer was allocated");
-    std::alloc::dealloc(std::ptr::with_exposed_provenance_mut(addr), layout);
+    // SAFETY: `addr` is a live `alloc_even_buffer` allocation made with this same layout.
+    unsafe { std::alloc::dealloc(std::ptr::with_exposed_provenance_mut(addr), layout) };
 }
 
 /// Converts a Rust String to a C string (*mut c_char)
@@ -1395,14 +1397,11 @@ fn to_c_bytes_with(
     if is_even(addr) {
         let cap = bytes.capacity();
         let bytes = std::mem::ManuallyDrop::new(bytes);
-        // SAFETY: these are the Vec's original raw parts. Cleanup runs at most
-        // once; merely dropping a cancelled closure must not free the buffer.
-        let cleanup = Box::new(move || unsafe {
-            drop(Vec::from_raw_parts(
-                std::ptr::with_exposed_provenance_mut::<u8>(addr),
-                len,
-                cap,
-            ));
+        let cleanup = Box::new(move || {
+            let ptr = std::ptr::with_exposed_provenance_mut::<u8>(addr);
+            // SAFETY: these are the Vec's original raw parts. Cleanup runs at most
+            // once; merely dropping a cancelled closure must not free the buffer.
+            drop(unsafe { Vec::from_raw_parts(ptr, len, cap) });
         });
         if !registry.track_by_address(addr, TypeId::of::<ByteBuffer>(), cleanup) {
             drop(std::mem::ManuallyDrop::into_inner(bytes));
@@ -2024,5 +2023,46 @@ mod tests {
             freed.load(Ordering::SeqCst),
             "cleanup must run when a handle is freed after poisoning"
         );
+    }
+
+    #[test]
+    fn test_safe_slice_from_raw_parts() {
+        let data = [9u8, 8, 7];
+        // SAFETY: `data` is a live array of 3 bytes.
+        let slice = unsafe { safe_slice_from_raw_parts(data.as_ptr(), data.len(), "data") };
+        assert_eq!(slice.expect("valid slice"), &data);
+
+        // SAFETY: both calls are rejected before any memory is read.
+        unsafe {
+            assert!(safe_slice_from_raw_parts(std::ptr::null(), 3, "data").is_err());
+            assert!(safe_slice_from_raw_parts(data.as_ptr(), 0, "data").is_err());
+        }
+    }
+
+    #[test]
+    fn test_track_string_array() {
+        use std::ffi::{c_void, CStr, CString};
+
+        assert!(track_string_array(Vec::new()).is_null());
+
+        let tracked_a = to_c_string("alpha".to_string());
+        let tracked_b = to_c_string("beta".to_string());
+        // Not tracked by the registry: the array must leave it alone.
+        let untracked = CString::new("gamma").unwrap().into_raw();
+
+        let array = track_string_array(vec![tracked_a, untracked, tracked_b]);
+        assert!(!array.is_null());
+        // SAFETY: the array holds three live, NUL-terminated strings.
+        unsafe {
+            assert_eq!(CStr::from_ptr(*array).to_str().unwrap(), "alpha");
+            assert_eq!(CStr::from_ptr(*array.add(2)).to_str().unwrap(), "beta");
+        }
+
+        assert_eq!(cimpl_free(array as *mut c_void), 0);
+        // Freeing the array freed the members it tracked.
+        assert_eq!(cimpl_free(tracked_a as *mut c_void), -1);
+        assert_eq!(cimpl_free(tracked_b as *mut c_void), -1);
+        // SAFETY: `untracked` came from `CString::into_raw` and was not freed.
+        drop(unsafe { CString::from_raw(untracked) });
     }
 }
