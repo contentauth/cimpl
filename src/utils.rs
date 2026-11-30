@@ -2024,4 +2024,45 @@ mod tests {
             "cleanup must run when a handle is freed after poisoning"
         );
     }
+
+    #[test]
+    fn test_safe_slice_from_raw_parts() {
+        let data = [9u8, 8, 7];
+        // SAFETY: `data` is a live array of 3 bytes.
+        let slice = unsafe { safe_slice_from_raw_parts(data.as_ptr(), data.len(), "data") };
+        assert_eq!(slice.expect("valid slice"), &data);
+
+        // SAFETY: both calls are rejected before any memory is read.
+        unsafe {
+            assert!(safe_slice_from_raw_parts(std::ptr::null(), 3, "data").is_err());
+            assert!(safe_slice_from_raw_parts(data.as_ptr(), 0, "data").is_err());
+        }
+    }
+
+    #[test]
+    fn test_track_string_array() {
+        use std::ffi::{c_void, CStr, CString};
+
+        assert!(track_string_array(Vec::new()).is_null());
+
+        let tracked_a = to_c_string("alpha".to_string());
+        let tracked_b = to_c_string("beta".to_string());
+        // Not tracked by the registry: the array must leave it alone.
+        let untracked = CString::new("gamma").unwrap().into_raw();
+
+        let array = track_string_array(vec![tracked_a, untracked, tracked_b]);
+        assert!(!array.is_null());
+        // SAFETY: the array holds three live, NUL-terminated strings.
+        unsafe {
+            assert_eq!(CStr::from_ptr(*array).to_str().unwrap(), "alpha");
+            assert_eq!(CStr::from_ptr(*array.add(2)).to_str().unwrap(), "beta");
+        }
+
+        assert_eq!(cimpl_free(array as *mut c_void), 0);
+        // Freeing the array freed the members it tracked.
+        assert_eq!(cimpl_free(tracked_a as *mut c_void), -1);
+        assert_eq!(cimpl_free(tracked_b as *mut c_void), -1);
+        // SAFETY: `untracked` came from `CString::into_raw` and was not freed.
+        drop(unsafe { CString::from_raw(untracked) });
+    }
 }
