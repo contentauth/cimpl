@@ -133,6 +133,13 @@ if (vc == NULL) {  // ← Check return value FIRST
 
 **Never check error details without a failure indication.**
 
+**Out-parameters are NULL after a failure:**
+A function that returns a status and writes a handle through an out-parameter
+sets the out-parameter to NULL before its first fallible step. A caller that
+ignores the status then reads NULL, where it would otherwise read whatever
+the variable held before the call. `write_out!` does the NULL check, the
+reset and the final write.
+
 ### 3. Namespace-Safe Free Functions
 
 Each library wraps `cimpl::cimpl_free()` with its own prefix:

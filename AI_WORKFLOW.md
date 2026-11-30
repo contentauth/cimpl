@@ -32,6 +32,7 @@ Search your code for these literal strings:
 - `match result { Ok` → Should use `ok_or_return!`
 - `unsafe { &mut *` → Should use `deref_mut_or_return!`
 - `unsafe { &*` → Should use `deref_or_return!`
+- `*out =` → Should use `write_out!`
 
 **If you find ANY of these, you missed a macro. Go back and fix it.**
 
@@ -117,6 +118,34 @@ copied into an even-addressed buffer before tracking; check parity first so a
 successful fallback does not leave a tracking-refusal error. Returned bytes are
 read-only to C callers. Do not reconstruct transferred vectors with the copied
 buffer's alignment or add a spare-capacity copy threshold.
+
+### Write Out-Parameters with `write_out!`
+
+A function that returns a status and hands back a handle through an
+out-parameter leaves the out-parameter NULL on every error return:
+
+```rust
+#[no_mangle]
+pub unsafe extern "C" fn vc_from_hex_out(
+    hex: *const c_char,
+    out_converter: *mut *mut ValueConverter,
+) -> i32 {
+    write_out!(out_converter, -1);
+    let hex_str = cstr_or_return_int!(hex);
+    let converter = ok_or_return_int!(ValueConverter::from_hex(&hex_str));
+    write_out!(out_converter, box_tracked!(converter), -1);
+    0
+}
+```
+
+- Call `write_out!(out, err_val)` before the first step that can fail. It
+  rejects a NULL out-parameter with `NullParameter` and sets `*out` to NULL.
+- Call `write_out!(out, value, err_val)` to write the result. A NULL `value`
+  returns `err_val` and the macro sets no error, so `value` must be an
+  expression that sets one, such as `box_tracked!`.
+- The macro dereferences `out`: use it in an `unsafe fn` or an `unsafe` block.
+- For byte out-parameters use `out_bytes_or_return_int!`, because
+  `to_c_bytes` returns NULL for empty input.
 
 ### Keep Panics Out of the C ABI
 
@@ -247,6 +276,11 @@ let bytes = bytes_or_return_null!(data, len, "data");
 - `arc_tracked!(value)` - Arc allocate and return tracked pointer
 - `cimpl_free!(ptr)` - Macro wrapper for cimpl::cimpl_free(ptr)
 
+### Out-Parameters
+- `write_out!(out, err_val)` - Check out-parameter not null, set it to NULL
+- `write_out!(out, value, err_val)` - Same, then write `value` (NULL `value` returns `err_val`)
+- `out_bytes_or_return_int!(bytes, out_ptr)` - Write bytes to an out-parameter, return the length
+
 ## Decision Tree for Common Patterns
 
 ### "I need to validate a pointer parameter"
@@ -273,6 +307,11 @@ let bytes = bytes_or_return_null!(data, len, "data");
 ### "I need to handle byte arrays"
 1. Validate input array? → `bytes_or_return_null!(ptr, len, "param_name")`
 2. Return byte array to C? → `to_c_bytes(vec)` (returns tracked pointer, must free)
+
+### "I need to return a value through an out-parameter"
+1. Before any fallible step? → `write_out!(out, err_val)`
+2. Write a handle? → `write_out!(out, box_tracked!(value), err_val)`
+3. Write bytes? → `out_bytes_or_return_int!(bytes, out_ptr)`
 
 ## Error Handling Pattern (String-Based)
 
