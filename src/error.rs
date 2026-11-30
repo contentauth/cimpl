@@ -61,14 +61,14 @@ thread_local! {
 /// // Convert to cimpl::Error for FFI
 /// impl From<MyError> for cimpl::Error {
 ///     fn from(e: MyError) -> Self {
-///         // Option 1: Automatic (uses Debug for variant, Display for message)
+///         // Automatic: Debug gives the variant, Display gives the message
 ///         cimpl::Error::from_error(e)
-///         
-///         // Option 2: Manual control
-///         match e {
-///             MyError::ParseError(s) => cimpl::Error::new("ParseError", s),
-///             MyError::ValidationError => cimpl::Error::new("ValidationError", e.to_string()),
-///         }
+///
+///         // Manual control, in place of the line above:
+///         // match e {
+///         //     MyError::ParseError(s) => cimpl::Error::new("ParseError", s),
+///         //     MyError::ValidationError => cimpl::Error::new("ValidationError", "validation failed"),
+///         // }
 ///     }
 /// }
 /// ```
@@ -252,6 +252,9 @@ impl Error {
     }
 
     /// Takes the last error and clears it
+    ///
+    /// Returns None if no error is set, or if this thread's error slot has
+    /// already been destroyed.
     ///
     /// This is rarely needed - errors naturally get overwritten by new errors.
     /// Provided for completeness and testing.

@@ -1030,7 +1030,10 @@ macro_rules! cstr_array_or_return_int {
 /// # Error Handling
 ///
 /// On error, the error is set via [`crate::Error::set_last`] and can be retrieved
-/// using C2PA error functions. In test mode, errors are also printed to stderr.
+/// with [`crate::Error::last_message`], which a library exports as its `*_last_error()`
+/// function. In test mode, errors are also printed to stderr.
+/// A call from a thread-local destructor can return `-1` with no error recorded; see
+/// [`crate::Error::set_last`].
 ///
 /// **Best Practice**: Check the return value in production code:
 /// ```rust,ignore

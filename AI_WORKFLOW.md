@@ -125,6 +125,14 @@ exported FFI functions. Handle errors with the existing cimpl macros, record the
 last error, and return the function's documented error value. Panics must not
 unwind across the C ABI boundary.
 
+The return value is the failure signal. `Error::set_last` records nothing
+when it runs in a thread-local destructor after the thread's error slot is
+destroyed, which happens during thread or library unload. The function still
+returns its error value. Do not use `Error::last_message()` or
+`Error::take_last()` to decide whether a call failed, and let the library's
+`*_last_error()` function return NULL when there is no message, as
+`option_to_c_string!(cimpl::Error::last_message())` does.
+
 See `PHILOSOPHY.md` for the ownership and error-handling rationale.
 
 ## Common Anti-Patterns to AVOID
@@ -250,8 +258,8 @@ let bytes = bytes_or_return_null!(data, len, "data");
 ## Decision Tree for Common Patterns
 
 ### "I need to validate a pointer parameter"
-1. Immutable access? → `deref_or_return_neg!(ptr, Type)`
-2. Mutable access? → `deref_mut_or_return_neg!(ptr, Type)`
+1. Immutable access? → `deref_or_return_int!(ptr, Type)`
+2. Mutable access? → `deref_mut_or_return_int!(ptr, Type)`
 3. Just null check? → `ptr_or_return!(ptr, -1)`
 
 ### "I need to handle a Result"
@@ -372,7 +380,7 @@ If YES to any → **STOP. Use a macro.**
 - [ ] Not manually calling `cimpl::Error::from()` in match arms (let the macros do it)
 
 ### 4. Return Value Check
-- [ ] Returning `-1`? → Use `_neg` or `_int` suffix
+- [ ] Returning `-1`? → Use `_int` suffix
 - [ ] Returning `NULL`? → Use `_null` suffix
 - [ ] Returning `0`? → Use `_zero` suffix
 - [ ] Returning `false`? → Use `_false` suffix

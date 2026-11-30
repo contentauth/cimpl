@@ -133,6 +133,12 @@ if (vc == NULL) {  // ← Check return value FIRST
 
 **Never check error details without a failure indication.**
 
+**A failure can have no details:**
+The last error is stored per thread. A call that fails while its thread is
+shutting down, such as a free from a thread-local destructor during library
+unload, returns its error value and records no message. `*_last_error()` then
+returns NULL, so bindings check for NULL before reading the message.
+
 ### 3. Namespace-Safe Free Functions
 
 Each library wraps `cimpl::cimpl_free()` with its own prefix:
