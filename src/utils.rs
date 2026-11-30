@@ -1159,7 +1159,7 @@ pub fn cimpl_free(ptr: *mut std::ffi::c_void) -> i32 {
     }
 }
 
-/// Free a handle only if it is tracked as a `T`.
+/// Free a handle only if it is tracked as a `T`. A handle of another type stays tracked.
 ///
 /// A checked-out value drops with its last guard, as with [`cimpl_free`].
 /// The last error is left unchanged.
@@ -1167,9 +1167,9 @@ pub fn cimpl_free(ptr: *mut std::ffi::c_void) -> i32 {
 ///
 /// # Returns
 /// * `Ok(())` for NULL or a freed `T` handle
-/// * `Err(Error)` with variant `WrongPointerType` for another type, which stays
-///   tracked, `UntrackedPointer` for an unknown handle, or `ForeignProcess`
-///   for a call in a forked child
+/// * `Err(Error)`: `WrongPointerType` for a handle of another type, `UntrackedPointer`
+///   for an unknown handle, `ForeignProcess` for any handle, NULL included, in a
+///   forked child
 pub fn free_as<T: 'static>(ptr: *mut T) -> Result<(), Error> {
     get_registry().free_typed(ptr as usize, TypeId::of::<T>())
 }
@@ -1695,6 +1695,13 @@ mod tests {
 
         let error = free_as::<i32>(ptr).expect_err("handle already freed");
         assert_eq!(error.variant(), Some("UntrackedPointer"));
+
+        let mut registry = PointerRegistry::new();
+        registry.owner_pid = current_pid().wrapping_add(1);
+        let error = registry
+            .free_typed(0, TypeId::of::<i32>())
+            .expect_err("foreign process");
+        assert_eq!(error.variant(), Some("ForeignProcess"));
     }
 
     #[test]
