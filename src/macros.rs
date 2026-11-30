@@ -818,6 +818,42 @@ macro_rules! out_bytes_or_return_int {
     }};
 }
 
+/// Returns `err_val` with a `NullParameter` error if `out` is NULL, otherwise sets `*out` to NULL.
+/// Given a `value`, writes it to `*out`, or returns `err_val` if `value` is NULL.
+/// The macro sets no error for a NULL `value`, so the `value` expression must set one.
+///
+/// `out` can be `*mut *mut T`, `*mut *const T` or `&mut *mut T`.
+/// For bytes use `out_bytes_or_return_int!`, because `to_c_bytes` returns NULL for empty input.
+///
+/// ```rust,ignore
+/// write_out!(out_reader, Status::ArgumentIsNull);
+/// write_out!(out_reader, box_tracked!(reader), Status::Error);
+/// ```
+#[macro_export]
+macro_rules! write_out {
+    ($out:expr, $err_val:expr) => {{
+        let out: *mut _ = $out;
+        if out.is_null() {
+            $crate::Error::null_parameter(stringify!($out)).set_last();
+            return $err_val;
+        }
+        *out = ::core::ptr::null_mut();
+    }};
+    ($out:expr, $value:expr, $err_val:expr) => {{
+        let out: *mut _ = $out;
+        if out.is_null() {
+            $crate::Error::null_parameter(stringify!($out)).set_last();
+            return $err_val;
+        }
+        *out = ::core::ptr::null_mut();
+        let value = $value;
+        if value.is_null() {
+            return $err_val;
+        }
+        *out = value;
+    }};
+}
+
 /// If the expression is null, set the last error and return std::ptr::null_mut().
 #[macro_export]
 macro_rules! cstr_or_return_null {
@@ -1066,5 +1102,44 @@ mod tests {
             assert_eq!(*value, 5);
         }
         assert_eq!(crate::cimpl_free(pointer as *mut std::ffi::c_void), 0);
+    }
+
+    #[test]
+    fn test_write_out_resets_out_rejects_null() {
+        unsafe fn reset(out: *mut *mut i32) -> i32 {
+            crate::write_out!(out, -1);
+            0
+        }
+        unsafe fn reset_through_reference(out: &mut *mut i32) -> i32 {
+            crate::write_out!(out, -1);
+            0
+        }
+
+        assert_eq!(unsafe { reset(std::ptr::null_mut()) }, -1);
+        let error = crate::Error::take_last().expect("null out sets an error");
+        assert_eq!(error.variant(), Some("NullParameter"));
+
+        let mut stale = std::ptr::dangling_mut::<i32>();
+        assert_eq!(unsafe { reset(&mut stale) }, 0);
+        assert!(stale.is_null());
+        assert_eq!(unsafe { reset_through_reference(&mut stale) }, 0);
+    }
+
+    #[test]
+    fn test_write_out_writes_value_rejects_null() {
+        unsafe fn write(out: *mut *const i32, value: *mut i32) -> i32 {
+            crate::write_out!(out, value, -1);
+            0
+        }
+
+        let mut target = 7;
+        let mut out = std::ptr::null::<i32>();
+        assert_eq!(unsafe { write(&mut out, &mut target) }, 0);
+        assert_eq!(unsafe { *out }, 7);
+
+        let _ = crate::Error::take_last();
+        assert_eq!(unsafe { write(&mut out, std::ptr::null_mut()) }, -1);
+        assert!(out.is_null());
+        assert!(crate::Error::take_last().is_none());
     }
 }
