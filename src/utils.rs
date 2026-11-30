@@ -801,7 +801,7 @@ impl PointerRegistry {
     }
 
     /// Free an entry, run cleanup.
-    /// `c2pa_free` eventually lands here.
+    /// `cimpl_free` calls this.
     pub fn free(&self, key: usize) -> Result<(), Error> {
         self.check_same_process()?;
         if key == 0 {
