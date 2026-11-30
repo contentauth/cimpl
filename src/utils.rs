@@ -1205,17 +1205,15 @@ pub unsafe fn safe_slice_from_raw_parts(
 /// # Returns
 /// * `Ok(Some(value))` if the field lies inside `struct_size`
 /// * `Ok(None)` if `struct_size` ends at or before the field
-/// * `Err(Error)` with variant `NullParameter` for a NULL `base`, or
-///   `InvalidBufferSize` if `struct_size` ends inside the field or the field
-///   is outside `S`
+/// * `Err(Error)`: `NullParameter` for a NULL `base`, `InvalidBufferSize` if
+///   `struct_size` ends inside the field or the field is outside `S`
 ///
 /// # Safety
-/// `base` must point to `min(struct_size, size_of::<S>())` readable bytes.
-/// The field's bytes must be a valid `F`.
-/// Any bytes are valid for integer, raw pointer and `Option<extern "C" fn ..>` fields.
-/// A field added in a later version must start at or past every earlier version's size
-/// on every target.
-/// Otherwise older callers read it as present.
+/// `base` must point to `min(struct_size, size_of::<S>())` readable bytes, and the field's
+/// bytes must be a valid `F`. Integers, raw pointers and `Option<extern "C" fn ..>` accept
+/// any bytes.
+/// A field added in a later version must start at or past every earlier version's size on
+/// every target. Otherwise a struct from an older caller can yield `Some` of its padding bytes.
 pub unsafe fn read_size_tagged_field<S, F: Copy>(
     base: *const S,
     struct_size: usize,

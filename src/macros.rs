@@ -820,10 +820,13 @@ macro_rules! out_bytes_or_return_int {
 
 /// Read one field of a size-tagged C struct with
 /// [`read_size_tagged_field`](crate::read_size_tagged_field).
-/// `struct_size` is evaluated first, so check `base` for NULL before reading a size stored in it.
+/// `struct_size` is evaluated before `base` is checked for NULL, so check `base` before
+/// reading a size stored in it.
 ///
-/// # Examples
 /// ```rust,ignore
+/// if callbacks.is_null() {
+///     return Err(Error::null_parameter("callbacks"));
+/// }
 /// let size = std::ptr::addr_of!((*callbacks).struct_size).read_unaligned();
 /// let watermark = size_tagged_field!(callbacks, size, Callbacks, watermark)?;
 /// ```
@@ -832,7 +835,7 @@ macro_rules! size_tagged_field {
     ($base:expr, $struct_size:expr, $type:ty, $field:ident) => {{
         let base: *const $type = $base;
         if false {
-            // Never runs. Lets the compiler infer `F` from the field.
+            // Branch that lets the compiler infer `F` from the field.
             ::core::result::Result::Ok(::core::option::Option::Some((*base).$field))
         } else {
             $crate::read_size_tagged_field(
