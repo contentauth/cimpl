@@ -118,6 +118,40 @@ successful fallback does not leave a tracking-refusal error. Returned bytes are
 read-only to C callers. Do not reconstruct transferred vectors with the copied
 buffer's alignment or add a spare-capacity copy threshold.
 
+### Read Size-Tagged Structs with `size_tagged_field!`
+
+A size-tagged struct carries the size its caller compiled against, so a
+library can append fields and still accept an older caller's struct. Read
+every field after the size through `size_tagged_field!`:
+
+```rust
+#[repr(C)]
+pub struct VcCallbacks {
+    pub struct_size: usize,
+    pub on_progress: Option<extern "C" fn(u32)>,
+    pub on_done: Option<extern "C" fn()>,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn vc_set_callbacks(callbacks: *const VcCallbacks) -> i32 {
+    ptr_or_return_int!(callbacks);
+    let size = std::ptr::addr_of!((*callbacks).struct_size).read_unaligned();
+    let on_done =
+        ok_or_return_int!(size_tagged_field!(callbacks, size, VcCallbacks, on_done)).flatten();
+    // ...
+    0
+}
+```
+
+- Check the struct pointer for NULL before reading `struct_size` from it.
+- `Ok(None)` means the caller's struct ends before the field. Use the
+  default for that field.
+- Append new fields at the end. A new field must start at or past the size of
+  every earlier version of the struct on every target. A field placed in an
+  earlier version's trailing padding reads as present for older callers.
+- Use field types that accept any bytes: integers, raw pointers and
+  `Option<extern "C" fn ..>`.
+
 ### Keep Panics Out of the C ABI
 
 Do not use `panic!()`, `unwrap()`, or `expect()` for recoverable failures in
@@ -224,6 +258,10 @@ let bytes = bytes_or_return_null!(data, len, "data");
 - `bytes_or_return_int!(ptr, len, name)` - Validate bytes, return -1
 - `to_c_bytes(vec)` - Rust Vec<u8> to C byte array (tracked, must free)
 
+### Size-Tagged Structs
+- `size_tagged_field!(base, struct_size, Type, field)` - Read one field, `Ok(None)` if the caller's struct ends before it
+- `read_size_tagged_field(base, struct_size, offset, name)` - Function behind the macro, for an offset computed by the caller
+
 ### Result Handling
 - `ok_or_return!(result, transform, err_val)` - Handle Result with transform
 - `ok_or_return_null!(result)` - Handle Result, return NULL
@@ -273,6 +311,11 @@ let bytes = bytes_or_return_null!(data, len, "data");
 ### "I need to handle byte arrays"
 1. Validate input array? → `bytes_or_return_null!(ptr, len, "param_name")`
 2. Return byte array to C? → `to_c_bytes(vec)` (returns tracked pointer, must free)
+
+### "I need to read a struct whose caller declares its size"
+1. Struct pointer? → `ptr_or_return_int!(ptr)` before any read
+2. Field after the size? → `size_tagged_field!(ptr, size, Type, field)`
+3. `Ok(None)`? → The caller's struct is an older version; use the default
 
 ## Error Handling Pattern (String-Based)
 

@@ -369,6 +369,18 @@ For transferred vectors, the cleanup closure reconstructs the original raw
 parts only when invoked. Dropping a cancelled closure must not free the
 allocation, preserving the registry's ownership-transfer and fork-safety rules.
 
+### Size-Tagged Structs
+
+A struct passed by the caller can grow between library versions. The caller
+stores `sizeof` of its own struct in a `struct_size` field, and the library
+reads a field only when it lies inside that size. `size_tagged_field!`
+returns `Ok(None)` for a field past the caller's size, so an older caller
+keeps working after the library appends a field.
+
+New fields go at the end and must start at or past the size of every earlier
+version on every target. A field placed in an earlier version's trailing
+padding would read as present for older callers.
+
 ## What Makes a Good C API?
 
 ### DO: Keep it Simple

@@ -818,6 +818,36 @@ macro_rules! out_bytes_or_return_int {
     }};
 }
 
+/// Read one field of a size-tagged C struct with
+/// [`read_size_tagged_field`](crate::read_size_tagged_field).
+/// `struct_size` is evaluated before `base` is checked for NULL, so check `base` before
+/// reading a size stored in it.
+///
+/// ```rust,ignore
+/// if callbacks.is_null() {
+///     return Err(Error::null_parameter("callbacks"));
+/// }
+/// let size = std::ptr::addr_of!((*callbacks).struct_size).read_unaligned();
+/// let watermark = size_tagged_field!(callbacks, size, Callbacks, watermark)?;
+/// ```
+#[macro_export]
+macro_rules! size_tagged_field {
+    ($base:expr, $struct_size:expr, $type:ty, $field:ident) => {{
+        let base: *const $type = $base;
+        if false {
+            // Branch that lets the compiler infer `F` from the field.
+            ::core::result::Result::Ok(::core::option::Option::Some((*base).$field))
+        } else {
+            $crate::read_size_tagged_field(
+                base,
+                $struct_size,
+                ::core::mem::offset_of!($type, $field),
+                stringify!($field),
+            )
+        }
+    }};
+}
+
 /// If the expression is null, set the last error and return std::ptr::null_mut().
 #[macro_export]
 macro_rules! cstr_or_return_null {
@@ -1066,5 +1096,71 @@ mod tests {
             assert_eq!(*value, 5);
         }
         assert_eq!(crate::cimpl_free(pointer as *mut std::ffi::c_void), 0);
+    }
+
+    #[test]
+    fn test_size_tagged_handles_versioned_structs() {
+        #[repr(C)]
+        struct V2 {
+            struct_size: usize,
+            a: u32,
+            c: u64,
+        }
+
+        /// Read only through the `V2` layout.
+        #[allow(dead_code)]
+        #[repr(C)]
+        struct V1 {
+            struct_size: usize,
+            a: u32,
+        }
+
+        #[repr(C, packed)]
+        struct Packed {
+            struct_size: usize,
+            value: u32,
+        }
+
+        let old = V1 {
+            struct_size: std::mem::size_of::<V1>(),
+            a: 1,
+        };
+        let base = (&old as *const V1).cast::<V2>();
+        unsafe {
+            let a = crate::size_tagged_field!(base, old.struct_size, V2, a).expect("a fits");
+            assert_eq!(a, Some(1));
+            let c = crate::size_tagged_field!(base, old.struct_size, V2, c).expect("c absent");
+            assert!(c.is_none());
+        }
+
+        let packed = Packed {
+            struct_size: std::mem::size_of::<Packed>(),
+            value: 9,
+        };
+        let size = packed.struct_size;
+        let value = unsafe { crate::size_tagged_field!(&packed, size, Packed, value) };
+        assert_eq!(value.expect("value fits"), Some(9));
+
+        let new = V2 {
+            struct_size: std::mem::size_of::<V2>(),
+            a: 2,
+            c: 3,
+        };
+        let base = &new as *const V2;
+        let inside_c = std::mem::offset_of!(V2, c) + 1;
+        unsafe {
+            let error = crate::size_tagged_field!(base, inside_c, V2, c)
+                .expect_err("struct_size ends inside c");
+            assert_eq!(error.variant(), Some("InvalidBufferSize"));
+
+            let error = crate::size_tagged_field!(std::ptr::null::<V2>(), new.struct_size, V2, a)
+                .expect_err("base is null");
+            assert_eq!(error.variant(), Some("NullParameter"));
+
+            let past_end = std::mem::size_of::<V2>();
+            let error = crate::read_size_tagged_field::<V2, u8>(base, past_end, past_end, "past")
+                .expect_err("offset is past the end of V2");
+            assert_eq!(error.variant(), Some("InvalidBufferSize"));
+        }
     }
 }

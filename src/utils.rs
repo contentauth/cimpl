@@ -1193,6 +1193,49 @@ pub unsafe fn safe_slice_from_raw_parts(
     Ok(std::slice::from_raw_parts(ptr, len))
 }
 
+/// Read one field of a size-tagged C struct.
+/// Use [`size_tagged_field!`](crate::size_tagged_field) to derive `offset` and `F`.
+///
+/// # Arguments
+/// * `base` - Start of the caller's struct
+/// * `struct_size` - Size in bytes the caller declares for its struct
+/// * `offset` - Offset of the field in `S`
+/// * `name` - Field name for errors
+///
+/// # Returns
+/// * `Ok(Some(value))` if the field lies inside `struct_size`
+/// * `Ok(None)` if `struct_size` ends at or before the field
+/// * `Err(Error)`: `NullParameter` for a NULL `base`, `InvalidBufferSize` if
+///   `struct_size` ends inside the field or the field is outside `S`
+///
+/// # Safety
+/// `base` must point to `min(struct_size, size_of::<S>())` readable bytes, and the field's
+/// bytes must be a valid `F`. Integers, raw pointers and `Option<extern "C" fn ..>` accept
+/// any bytes.
+/// A field added in a later version must start at or past every earlier version's size on
+/// every target. Otherwise a struct from an older caller can yield `Some` of its padding bytes.
+pub unsafe fn read_size_tagged_field<S, F: Copy>(
+    base: *const S,
+    struct_size: usize,
+    offset: usize,
+    name: &str,
+) -> Result<Option<F>, Error> {
+    if base.is_null() {
+        return Err(Error::null_parameter(name));
+    }
+    let end = match offset.checked_add(std::mem::size_of::<F>()) {
+        Some(end) if end <= std::mem::size_of::<S>() => end,
+        _ => return Err(Error::invalid_buffer_size(offset, name)),
+    };
+    if struct_size <= offset {
+        return Ok(None);
+    }
+    if struct_size < end {
+        return Err(Error::invalid_buffer_size(struct_size, name));
+    }
+    Ok(Some(base.byte_add(offset).cast::<F>().read_unaligned()))
+}
+
 /// C-visible buffers are aligned.
 const C_BUFFER_ALIGN: usize = 2;
 
